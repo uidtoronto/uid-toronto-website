@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, X } from 'lucide-react';
-import { uploadCmsImage, type StorageBucket } from '../../services/storage';
+import { resolveCmsImageDisplayUrl, uploadCmsImage, type StorageBucket } from '../../services/storage';
 import { adminTr } from '../../lib/adminTr';
 
 interface ImageUploadProps {
@@ -15,6 +15,22 @@ export function ImageUpload({ bucket, folderId, value, onChange, label = adminTr
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (!value) {
+        setPreviewUrl(null);
+        return;
+      }
+      const url = await resolveCmsImageDisplayUrl(bucket, value);
+      if (!cancelled) setPreviewUrl(url);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bucket, value]);
 
   const handleFile = async (file: File) => {
     setUploading(true);
@@ -33,9 +49,9 @@ export function ImageUpload({ bucket, folderId, value, onChange, label = adminTr
       <p style={{ margin: '0 0 0.5rem', fontFamily: "'DM Sans', sans-serif", fontSize: '12.5px', fontWeight: 600, color: 'var(--text-mid)' }}>
         {label}
       </p>
-      {value ? (
+      {value && previewUrl ? (
         <div style={{ position: 'relative', borderRadius: '12px', overflow: 'hidden', border: '1px solid rgba(13,77,124,0.12)', maxWidth: '320px' }}>
-          <img src={value} alt={label} loading="lazy" decoding="async" style={{ width: '100%', height: '160px', objectFit: 'cover', display: 'block' }} />
+          <img src={previewUrl} alt={label} loading="lazy" decoding="async" style={{ width: '100%', height: '160px', objectFit: 'cover', display: 'block' }} />
           <button
             type="button"
             onClick={() => onChange(null)}
