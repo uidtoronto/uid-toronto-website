@@ -1,4 +1,4 @@
-import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.49.1';
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.57.4';
 
 /**
  * Replaces an earlier in-memory Map limiter (per Edge isolate, bypassable across instances).

@@ -1,5 +1,5 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
-import { createClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 import { createRegistrationToken } from '../_shared/registrationToken.ts';
 import { clientIp, rateLimitMemberRegister } from '../_shared/rateLimitDb.ts';
 
