@@ -53,9 +53,11 @@ export function EmbeddedCheckoutPanel({
     };
   }, [
     checkoutParams.productId,
+    checkoutParams.plan,
     checkoutParams.mode,
     checkoutParams.returnUrl,
     checkoutParams.memberId,
+    checkoutParams.registrationToken,
     checkoutParams.guestCheckout,
   ]);
 

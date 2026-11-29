@@ -5,10 +5,18 @@ const PENDING_CHECKOUT_KEY = 'uid_reg_pending_checkout';
 export interface PendingRegistrationCheckout {
   memberId: string;
   plan: PlanId;
+  registrationToken: string;
 }
 
-export function storePendingRegistrationCheckout(memberId: string, plan: PlanId): void {
-  sessionStorage.setItem(PENDING_CHECKOUT_KEY, JSON.stringify({ memberId, plan }));
+export function storePendingRegistrationCheckout(
+  memberId: string,
+  plan: PlanId,
+  registrationToken: string,
+): void {
+  sessionStorage.setItem(
+    PENDING_CHECKOUT_KEY,
+    JSON.stringify({ memberId, plan, registrationToken }),
+  );
 }
 
 export function getPendingRegistrationCheckout(): PendingRegistrationCheckout | null {
@@ -17,7 +25,11 @@ export function getPendingRegistrationCheckout(): PendingRegistrationCheckout | 
 
   try {
     const parsed = JSON.parse(raw) as PendingRegistrationCheckout;
-    if (parsed.memberId && (parsed.plan === 'monthly' || parsed.plan === 'annual')) {
+    if (
+      parsed.memberId &&
+      parsed.registrationToken &&
+      (parsed.plan === 'monthly' || parsed.plan === 'annual')
+    ) {
       return parsed;
     }
   } catch {

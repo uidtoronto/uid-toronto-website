@@ -86,9 +86,11 @@ export default function MembershipPayment() {
         <EmbeddedCheckoutPanel
           checkoutParams={{
             productId: activePlan.productId,
+            plan,
             mode: 'subscription',
             returnUrl: buildPaymentReturnUrl({ plan, memberId }),
             memberId,
+            registrationToken: pending?.registrationToken,
             guestCheckout: true,
           }}
           title="Ödeme"

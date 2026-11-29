@@ -1,5 +1,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { createRegistrationToken } from '../_shared/registrationToken.ts';
+import { clientIp, rateLimitMemberRegister } from '../_shared/rateLimitDb.ts';
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL') ?? '',
@@ -54,6 +56,11 @@ Deno.serve(async (req) => {
       return corsResponse({ error: 'Method not allowed' }, 405);
     }
 
+    const ip = clientIp(req);
+    if (!(await rateLimitMemberRegister(supabase, ip))) {
+      return corsResponse({ error: 'Too many requests' }, 429);
+    }
+
     const { full_name, email, birth_date, mobile_phone, plan, is_family, family_members } = await req.json();
 
     if (!full_name || typeof full_name !== 'string' || full_name.trim().length < 2) {
@@ -99,8 +106,12 @@ Deno.serve(async (req) => {
       .single();
 
     if (memberError || !member) {
-      console.error('member-register insert failed:', memberError);
-      return corsResponse({ error: memberError?.message ?? 'Üyelik kaydı oluşturulamadı.' }, 500);
+      if (memberError?.code === '23505') {
+        console.error('member-register duplicate', { code: memberError.code });
+        return corsResponse({ error: 'Üyelik kaydı oluşturulamadı. Lütfen bilgilerinizi kontrol edin.' }, 409);
+      }
+      console.error('member-register insert_failed', { code: memberError?.code });
+      return corsResponse({ error: 'Üyelik kaydı oluşturulamadı.' }, 500);
     }
 
     if (is_family && members.length > 0) {
@@ -126,16 +137,25 @@ Deno.serve(async (req) => {
       if (rows.length > 0) {
         const { error: familyError } = await supabase.from('family_members').insert(rows);
         if (familyError) {
-          console.error('family_members insert failed:', familyError);
+          console.error('family_members insert_failed', { member_id: member.id, code: familyError.code });
           return corsResponse({ error: 'Aile üyeleri kaydedilemedi.' }, 500);
         }
       }
     }
 
-    return corsResponse({ memberId: member.id });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`member-register error: ${message}`);
-    return corsResponse({ error: message }, 500);
+    const tokenPayload = await createRegistrationToken(member.id);
+    if (!tokenPayload) {
+      console.error('member-register token_issue_failed', { member_id: member.id });
+      return corsResponse({ error: 'Üyelik kaydı oluşturulamadı.' }, 500);
+    }
+
+    return corsResponse({
+      memberId: member.id,
+      registration_token: tokenPayload.token,
+      registration_token_expires_at: tokenPayload.expires_at,
+    });
+  } catch {
+    console.error('member-register unexpected_error');
+    return corsResponse({ error: 'Üyelik kaydı oluşturulamadı.' }, 500);
   }
 });

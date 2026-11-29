@@ -1,6 +1,9 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import Stripe from 'npm:stripe@17.7.0';
 import { createClient, type User } from 'npm:@supabase/supabase-js@2.49.1';
+import { validateReturnUrl } from '../_shared/returnUrl.ts';
+import { verifyRegistrationToken } from '../_shared/registrationToken.ts';
+import { planFromProductId, productIdAllowed, resolveMembershipProductId } from '../_shared/membershipProducts.ts';
 
 const supabase = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
 const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY')!;
@@ -134,25 +137,71 @@ async function resolveRegistrationCheckoutUser(
   return authData.user;
 }
 
+async function priceBelongsToProduct(priceId: string, productId: string): Promise<boolean> {
+  try {
+    const price = await stripe.prices.retrieve(priceId);
+    const product = typeof price.product === 'string' ? price.product : price.product?.id;
+    return product === productId && price.type === 'recurring' && price.active;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveRecurringPriceFromProduct(productId: string): Promise<string> {
   if (!productId.startsWith('prod_')) {
     throw new Error('product_id must be a Stripe Product ID (prod_...)');
   }
 
-  if (
-    stripeRecurringPriceMonthly.startsWith('price_') &&
-    stripeProductMonthly.startsWith('prod_') &&
-    productId === stripeProductMonthly
-  ) {
-    return stripeRecurringPriceMonthly;
+  if (stripeRecurringPriceMonthly.startsWith('price_')) {
+    if (await priceBelongsToProduct(stripeRecurringPriceMonthly, productId)) {
+      console.info(`checkout: monthly price ${stripeRecurringPriceMonthly} for ${productId}`);
+      return stripeRecurringPriceMonthly;
+    }
   }
 
-  if (
-    stripeRecurringPriceAnnual.startsWith('price_') &&
-    stripeProductAnnual.startsWith('prod_') &&
-    productId === stripeProductAnnual
-  ) {
-    return stripeRecurringPriceAnnual;
+  if (stripeRecurringPriceAnnual.startsWith('price_')) {
+    if (await priceBelongsToProduct(stripeRecurringPriceAnnual, productId)) {
+      console.info(`checkout: annual price ${stripeRecurringPriceAnnual} for ${productId}`);
+      return stripeRecurringPriceAnnual;
+    }
+  }
+
+  const prices = await stripe.prices.list({
+    product: productId,
+    active: true,
+    type: 'recurring',
+    limit: 20,
+  });
+
+  if (prices.data.length === 0) {
+    throw new Error(`No active recurring price found for product ${productId}`);
+  }
+
+  const monthlyTarget = Number.parseInt(stripeMonthlyAmountCents, 10);
+  const annualTarget = Number.parseInt(stripeAnnualAmountCents, 10);
+
+  const monthlyMatch =
+    Number.isFinite(monthlyTarget) && monthlyTarget > 0
+      ? prices.data.find(
+          (price) =>
+            price.unit_amount === monthlyTarget && price.recurring?.interval === 'month',
+        )
+      : undefined;
+  if (monthlyMatch) {
+    console.info(`checkout: matched monthly ${monthlyTarget} cents → ${monthlyMatch.id}`);
+    return monthlyMatch.id;
+  }
+
+  const annualMatch =
+    Number.isFinite(annualTarget) && annualTarget > 0
+      ? prices.data.find(
+          (price) =>
+            price.unit_amount === annualTarget && price.recurring?.interval === 'year',
+        )
+      : undefined;
+  if (annualMatch) {
+    console.info(`checkout: matched annual ${annualTarget} cents → ${annualMatch.id}`);
+    return annualMatch.id;
   }
 
   const product = await stripe.products.retrieve(productId, { expand: ['default_price'] });
@@ -169,48 +218,12 @@ async function resolveRecurringPriceFromProduct(productId: string): Promise<stri
     }
   }
 
-  const prices = await stripe.prices.list({
-    product: productId,
-    active: true,
-    type: 'recurring',
-    limit: 20,
-  });
-
-  if (prices.data.length === 0) {
-    throw new Error(`No active recurring price found for product ${productId}`);
-  }
-
-  const isMonthlyProduct =
-    stripeProductMonthly.startsWith('prod_') && productId === stripeProductMonthly;
-  if (isMonthlyProduct) {
-    const targetCents = Number.parseInt(stripeMonthlyAmountCents, 10);
-    if (Number.isFinite(targetCents) && targetCents > 0) {
-      const match = prices.data.find(
-        (price) =>
-          price.unit_amount === targetCents && price.recurring?.interval === 'month',
-      );
-      if (match) return match.id;
-    }
-  }
-
-  const isAnnualProduct =
-    stripeProductAnnual.startsWith('prod_') && productId === stripeProductAnnual;
-  if (isAnnualProduct) {
-    const targetCents = Number.parseInt(stripeAnnualAmountCents, 10);
-    if (Number.isFinite(targetCents) && targetCents > 0) {
-      const match = prices.data.find(
-        (price) =>
-          price.unit_amount === targetCents && price.recurring?.interval === 'year',
-      );
-      if (match) return match.id;
-    }
-  }
-
   const recurringPrice = prices.data[0]?.id;
   if (!recurringPrice) {
     throw new Error(`No active recurring price found for product ${productId}`);
   }
 
+  console.warn(`checkout: fallback to first price ${recurringPrice} for ${productId}`);
   return recurringPrice;
 }
 
@@ -226,18 +239,19 @@ Deno.serve(async (req) => {
 
     const {
       product_id,
+      plan,
       return_url,
       mode,
       member_id,
       user_id,
       registration_checkout,
       guest_checkout,
+      registration_token,
     } = await req.json();
 
     const error = validateParameters(
-      { product_id, return_url, mode },
+      { return_url, mode },
       {
-        product_id: 'string',
         return_url: 'string',
         mode: { values: ['payment', 'subscription'] },
       },
@@ -247,12 +261,40 @@ Deno.serve(async (req) => {
       return corsResponse({ error }, 400);
     }
 
+    const returnUrlError = validateReturnUrl(return_url);
+    if (returnUrlError) {
+      return corsResponse({ error: returnUrlError }, 400);
+    }
+
+    const resolvedPlan =
+      plan === 'monthly' || plan === 'annual'
+        ? plan
+        : typeof product_id === 'string'
+          ? planFromProductId(product_id)
+          : null;
+
+    if (!resolvedPlan) {
+      return corsResponse({ error: 'plan must be monthly or annual' }, 400);
+    }
+
+    const allowedProductId = resolveMembershipProductId(resolvedPlan);
+    if (!allowedProductId) {
+      return corsResponse({ error: 'Membership product not configured' }, 500);
+    }
+
+    if (typeof product_id === 'string' && product_id !== allowedProductId) {
+      return corsResponse({ error: 'Invalid membership product' }, 400);
+    }
+
+    if (typeof product_id === 'string' && !productIdAllowed(product_id)) {
+      return corsResponse({ error: 'Invalid membership product' }, 400);
+    }
+
     let resolvedPriceId: string;
     try {
-      resolvedPriceId = await resolveRecurringPriceFromProduct(product_id);
-    } catch (resolveError: unknown) {
-      const message = resolveError instanceof Error ? resolveError.message : 'Invalid product_id';
-      return corsResponse({ error: message }, 400);
+      resolvedPriceId = await resolveRecurringPriceFromProduct(allowedProductId);
+    } catch {
+      return corsResponse({ error: 'Invalid membership product' }, 400);
     }
 
     let user: User | null = null;
@@ -261,6 +303,14 @@ Deno.serve(async (req) => {
     if (guest_checkout) {
       if (!member_id) {
         return corsResponse({ error: 'Guest checkout requires member_id' }, 400);
+      }
+
+      if (
+        !registration_token ||
+        typeof registration_token !== 'string' ||
+        !(await verifyRegistrationToken(member_id, registration_token))
+      ) {
+        return corsResponse({ error: 'Invalid guest checkout request' }, 403);
       }
 
       guestMember = await resolveGuestCheckoutMember(member_id);
@@ -313,19 +363,20 @@ Deno.serve(async (req) => {
           },
         });
 
-        console.log(`Created Stripe customer ${newCustomer.id} for guest member ${guestMember.id}`);
-
         const { error: updateMemberError } = await supabase
           .from('members')
           .update({ stripe_customer_id: newCustomer.id })
           .eq('id', guestMember.id);
 
         if (updateMemberError) {
-          console.error('Failed to save stripe_customer_id on member', updateMemberError);
+          console.error('guest_checkout stripe_customer_link_failed', {
+            member_id: guestMember.id,
+            code: updateMemberError.code,
+          });
           try {
             await stripe.customers.del(newCustomer.id);
-          } catch (deleteError) {
-            console.error('Failed to clean up Stripe customer:', deleteError);
+          } catch {
+            console.error('guest_checkout stripe_customer_cleanup_failed', { member_id: guestMember.id });
           }
           return corsResponse({ error: 'Failed to link Stripe customer to member' }, 500);
         }
@@ -477,27 +528,32 @@ Deno.serve(async (req) => {
         : {}),
     });
 
-    if (member_id) {
+    const mayLinkSessionToMember =
+      member_id &&
+      (registration_checkout ||
+        user ||
+        (guest_checkout &&
+          registration_token &&
+          (await verifyRegistrationToken(member_id, registration_token))));
+
+    if (mayLinkSessionToMember) {
       const { error: sessionLinkError } = await supabase
         .from('members')
         .update({ stripe_session_id: session.id, stripe_customer_id: customerId })
         .eq('id', member_id);
 
       if (sessionLinkError) {
-        console.error('Failed to link checkout session to member', sessionLinkError);
+        console.error('checkout session_link_failed', { member_id, code: sessionLinkError.code });
       }
     }
-
-    console.log(`Created embedded checkout session ${session.id} for customer ${customerId}`);
 
     return corsResponse({
       sessionId: session.id,
       clientSecret: session.client_secret,
     });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`Checkout error: ${message}`);
-    return corsResponse({ error: message }, 500);
+  } catch {
+    console.error('stripe-checkout unexpected_error');
+    return corsResponse({ error: 'Checkout failed' }, 500);
   }
 });
 
