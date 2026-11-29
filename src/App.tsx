@@ -22,6 +22,7 @@ import NotFound from './pages/NotFound';
 import Unauthorized from './pages/Unauthorized';
 import AuthGuard from './components/auth/AuthGuard';
 import SuperAdminGuard from './components/auth/SuperAdminGuard';
+import SuperAdminAuthGuard from './components/auth/SuperAdminAuthGuard';
 import AdminLayout from './components/admin/AdminLayout';
 import Donate from './pages/Donate';
 
@@ -32,6 +33,7 @@ const AdminMembers = lazy(() => import('./pages/admin/AdminMembers'));
 const AdminDonations = lazy(() => import('./pages/admin/AdminDonations'));
 const AdminBoardMembers = lazy(() => import('./pages/admin/AdminBoardMembers'));
 const AdminProjects = lazy(() => import('./pages/admin/AdminProjects'));
+const AdminMfaEnroll = lazy(() => import('./pages/admin/AdminMfaEnroll'));
 
 function AppRouter() {
   const router = useMemo(() => createBrowserRouter([
@@ -42,6 +44,7 @@ function AppRouter() {
     { path: '/login', element: <Login /> },
     { path: '/forgot-password', element: <ForgotPassword /> },
     { path: '/reset-password', element: <ResetPassword /> },
+    { path: '/admin/mfa/enroll', element: <SuperAdminAuthGuard><AdminMfaEnroll /></SuperAdminAuthGuard> },
     { path: '/membership', element: <Membership /> },
     { path: '/membership/payment', element: <MembershipPayment /> },
     { path: '/membership-confirmation', element: <MembershipConfirmation /> },

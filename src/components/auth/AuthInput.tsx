@@ -12,6 +12,7 @@ interface AuthInputProps {
   icon?: ReactNode;
   disabled?: boolean;
   autoComplete?: string;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
   rightSlot?: ReactNode;
 }
 
@@ -35,6 +36,7 @@ export default function AuthInput({
   icon,
   disabled,
   autoComplete,
+  inputMode,
   rightSlot,
 }: AuthInputProps) {
   const [show, setShow] = useState(false);
@@ -58,6 +60,7 @@ export default function AuthInput({
           onChange={e => onChange(e.target.value)}
           disabled={disabled}
           autoComplete={autoComplete}
+          inputMode={inputMode}
           style={{
             width: '100%',
             padding: '12px 14px',
