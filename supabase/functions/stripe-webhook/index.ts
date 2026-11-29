@@ -1,6 +1,6 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import Stripe from 'npm:stripe@17.7.0';
-import { createClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 
 const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY')!;
 const stripeWebhookSecret = Deno.env.get('STRIPE_WEBHOOK_SECRET')!;
@@ -430,23 +430,13 @@ async function getUserIdForCustomer(customerId: string): Promise<string | null> 
   return data?.user_id ?? null;
 }
 
-async function syncAuthMembershipMetadata(userId: string, subscription: Stripe.Subscription) {
-  const isActive = subscription.status === 'active' || subscription.status === 'trialing';
-  const renewalDate = subscription.current_period_end
-    ? new Date(subscription.current_period_end * 1000).toISOString()
-    : null;
-
+async function syncAuthMembershipMetadata(userId: string, _subscription: Stripe.Subscription) {
   const { error } = await supabase.auth.admin.updateUserById(userId, {
     email_confirm: true,
-    user_metadata: {
-      membership_status: isActive ? 'active' : subscription.status,
-      membership_type: 'individual',
-      renewal_date: renewalDate,
-    },
   });
 
   if (error) {
-    console.error(`Failed to update auth metadata for user ${userId}:`, error);
+    console.error('auth email_confirm_failed', { user_id: userId, code: error.code });
   }
 }
 
