@@ -10,6 +10,7 @@ import { pickLocalized } from '../lib/localizedContent';
 import { projectGradient, formatProjectYear } from '../lib/projectUtils';
 import { scrollToElement } from '../lib/scrollUtils';
 import type { Project } from '../types';
+import { safeExternalLinkProps, safeHttpsUrl } from '../lib/safeUrl';
 
 function SocialLinks({ project }: { project: Project }) {
   const links = [
@@ -24,12 +25,15 @@ function SocialLinks({ project }: { project: Project }) {
 
   return (
     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '0.75rem' }}>
-      {links.map(({ url, icon: Icon, label }) => (
+      {links.map(({ url, icon: Icon, label }) => {
+        const link = safeExternalLinkProps(url);
+        if (!link) return null;
+        return (
         <a
           key={label}
-          href={url!}
-          target="_blank"
-          rel="noopener noreferrer"
+          href={link.href}
+          target={link.target}
+          rel={link.rel}
           aria-label={label}
           className="social-icon-link"
           style={{
@@ -43,7 +47,8 @@ function SocialLinks({ project }: { project: Project }) {
         >
           <Icon size={15} />
         </a>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -273,24 +278,32 @@ export default function Works() {
                     ref={galleryRef}
                     style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: '0.75rem', marginBottom: '1rem', scrollMarginTop: '88px' }}
                   >
-                    {expanded.gallery_urls!.map((url, gi) => (
+                    {expanded.gallery_urls!.map((url, gi) => {
+                      const safeSrc = safeHttpsUrl(url);
+                      if (!safeSrc) return null;
+                      const safeGallery = expanded.gallery_urls!
+                        .map(u => safeHttpsUrl(u))
+                        .filter((u): u is string => Boolean(u));
+                      const lightboxIndex = safeGallery.indexOf(safeSrc);
+                      return (
                       <button
-                        key={url}
+                        key={`${url}-${gi}`}
                         type="button"
                         className="project-gallery-thumb focus-ring"
-                        onClick={() => openLightbox(expanded.gallery_urls!, gi, expandedTitle)}
+                        onClick={() => openLightbox(safeGallery, lightboxIndex >= 0 ? lightboxIndex : 0, expandedTitle)}
                         style={{ padding: 0, border: '1px solid var(--silver)', borderRadius: '12px', overflow: 'hidden', background: 'none' }}
                         aria-label={`${galleryLabel} ${gi + 1}`}
                       >
                         <img
-                          src={url}
+                          src={safeSrc}
                           alt={`${expandedTitle} — ${galleryLabel} ${gi + 1}`}
                           loading="lazy"
                           decoding="async"
                           style={{ width: '100%', height: '120px', objectFit: 'cover', display: 'block' }}
                         />
                       </button>
-                    ))}
+                    );
+                    })}
                   </div>
                 </>
               )}
@@ -326,8 +339,8 @@ export default function Works() {
                     onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openProject(work.id); } }}
                   >
                     <div className="works-card-image-wrap" style={{ height: '160px', background: work.cover_image_url ? undefined : grad, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                      {work.cover_image_url ? (
-                        <img src={work.cover_image_url} alt={title} loading="lazy" decoding="async" className="works-card-image" />
+                      {safeHttpsUrl(work.cover_image_url) ? (
+                        <img src={safeHttpsUrl(work.cover_image_url)!} alt={title} loading="lazy" decoding="async" className="works-card-image" />
                       ) : (
                         <>
                           <div className="ottoman-bg" style={{ position: 'absolute', inset: 0, opacity: 0.15 }} />

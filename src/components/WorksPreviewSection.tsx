@@ -7,6 +7,7 @@ import { getFeaturedProjects } from '../services/projects';
 import { pickLocalized } from '../lib/localizedContent';
 import { projectGradient, formatProjectYear } from '../lib/projectUtils';
 import type { Project } from '../types';
+import { safeHttpsUrl } from '../lib/safeUrl';
 
 export default function WorksPreviewSection() {
   const navigate = useNavigate();
@@ -80,8 +81,8 @@ export default function WorksPreviewSection() {
                 onMouseLeave={e => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = ''; e.currentTarget.style.borderColor = 'var(--silver)'; }}
               >
                 <div style={{ height: '160px', background: work.cover_image_url ? undefined : grad, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                  {work.cover_image_url ? (
-                    <img src={work.cover_image_url} alt={title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  {safeHttpsUrl(work.cover_image_url) ? (
+                    <img src={safeHttpsUrl(work.cover_image_url)!} alt={title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
                     <>
                       <div className="ottoman-bg" style={{ position: 'absolute', inset: 0, opacity: 0.15 }} />
