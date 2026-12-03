@@ -16,6 +16,7 @@ import {
   setProjectPublished,
 } from '../../services/projects';
 import { adminTr } from '../../lib/adminTr';
+import { sanitizeHttpsFields, safeHttpsUrl } from '../../lib/safeUrl';
 import type { Project, ProjectInput } from '../../types';
 
 const emptyForm: ProjectInput = {
@@ -102,10 +103,24 @@ export default function AdminProjects() {
       toast(adminTr.projectRequired, 'error');
       return;
     }
+    const payload = sanitizeHttpsFields(
+      {
+        ...form,
+        cover_image_url: safeHttpsUrl(form.cover_image_url ?? null),
+        gallery_urls: (form.gallery_urls ?? []).map(u => safeHttpsUrl(u)).filter((u): u is string => Boolean(u)),
+        instagram_url: form.instagram_url,
+        facebook_url: form.facebook_url,
+        youtube_url: form.youtube_url,
+        tiktok_url: form.tiktok_url,
+        website_url: form.website_url,
+      },
+      ['instagram_url', 'facebook_url', 'youtube_url', 'tiktok_url', 'website_url'],
+    );
+
     setSaving(true);
     const res = editingId === 'new'
-      ? await createProject(form)
-      : await updateProject(editingId!, form);
+      ? await createProject(payload)
+      : await updateProject(editingId!, payload);
     setSaving(false);
     if (res.error) {
       toast(res.error, 'error');

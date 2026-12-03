@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Lock, CheckCircle2 } from 'lucide-react';
 import AuthLayout from '../components/auth/AuthLayout';
@@ -7,6 +7,12 @@ import AuthInput from '../components/auth/AuthInput';
 import AuthButton from '../components/auth/AuthButton';
 import PasswordStrength from '../components/auth/PasswordStrength';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabase';
+
+function hashIndicatesRecovery(): boolean {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  return params.get('type') === 'recovery';
+}
 
 export default function ResetPassword() {
   const { resetPassword, isPending, error, clearError } = useAuth();
@@ -15,6 +21,29 @@ export default function ResetPassword() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [recoveryValid, setRecoveryValid] = useState(false);
+
+  useEffect(() => {
+    let recoverySeen = hashIndicatesRecovery();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY' && session) {
+        recoverySeen = true;
+        setRecoveryValid(true);
+        setChecking(false);
+      }
+    });
+
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (recoverySeen && session) {
+        setRecoveryValid(true);
+      }
+      setChecking(false);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -44,11 +73,42 @@ export default function ResetPassword() {
           <p style={{ fontSize: '15px', color: 'var(--text-mid)', fontWeight: 300, lineHeight: 1.7, margin: '0 0 1.5rem' }}>
             Your password has been reset successfully. Redirecting you to login…
           </p>
-          <div style={{ width: '180px', height: '3px', background: 'rgba(13,77,124,0.08)', borderRadius: '99px', margin: '0 auto', overflow: 'hidden' }}>
-            <motion.div initial={{ x: '-100%' }} animate={{ x: '100%' }} transition={{ duration: 2.3, ease: 'easeInOut' }} style={{ width: '60%', height: '100%', background: 'linear-gradient(90deg, var(--uid-teal), var(--uid-mid))', borderRadius: '99px' }} />
-          </div>
         </motion.div>
       </div>
+    );
+  }
+
+  if (checking) {
+    return (
+      <AuthLayout title="Reset Password" subtitle="Verifying your reset link…">
+        <p style={{ fontSize: '14px', color: 'var(--text-mid)', textAlign: 'center', fontFamily: "'DM Sans', sans-serif" }}>Please wait…</p>
+      </AuthLayout>
+    );
+  }
+
+  if (!recoveryValid) {
+    return (
+      <AuthLayout title="Link expired" subtitle="This password reset link is invalid or has already been used.">
+        <Link
+          to="/forgot-password"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '100%',
+            padding: '12px 18px',
+            borderRadius: '99px',
+            background: 'linear-gradient(135deg, #0D4D7C, #1A6A9A)',
+            color: '#fff',
+            textDecoration: 'none',
+            fontFamily: "'DM Sans', sans-serif",
+            fontSize: '14px',
+            fontWeight: 500,
+          }}
+        >
+          Request a new reset link
+        </Link>
+      </AuthLayout>
     );
   }
 

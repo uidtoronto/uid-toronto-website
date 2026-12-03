@@ -33,9 +33,9 @@ export function PricingCard({
       <div className="sm:col-span-2">
         <EmbeddedCheckoutPanel
           checkoutParams={{
-            productId: product.productId,
+            plan: product.id === 'annual' ? 'annual' : 'monthly',
             mode: product.mode,
-            returnUrl: buildPaymentReturnUrl({ plan: product.id as PlanId }),
+            returnUrl: buildPaymentReturnUrl({ plan: product.id === 'annual' ? 'annual' : 'monthly' }),
           }}
           onBack={onCloseCheckout}
           title={`Subscribe to ${product.name}`}

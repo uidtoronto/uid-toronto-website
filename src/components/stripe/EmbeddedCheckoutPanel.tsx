@@ -52,10 +52,11 @@ export function EmbeddedCheckoutPanel({
       cancelled = true;
     };
   }, [
-    checkoutParams.productId,
+    checkoutParams.plan,
     checkoutParams.mode,
     checkoutParams.returnUrl,
     checkoutParams.memberId,
+    checkoutParams.registrationToken,
     checkoutParams.guestCheckout,
   ]);
 

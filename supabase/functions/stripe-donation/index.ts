@@ -1,5 +1,6 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import Stripe from 'npm:stripe@17.7.0';
+import { validateReturnUrl } from '../_shared/returnUrl.ts';
 
 const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY')!;
 const stripe = new Stripe(stripeSecret, {
@@ -49,8 +50,13 @@ Deno.serve(async (req) => {
 
     const { amount_cents, return_url } = await req.json();
 
-    if (typeof return_url !== 'string' || !return_url.startsWith('http')) {
+    if (typeof return_url !== 'string') {
       return corsResponse({ error: 'return_url must be a valid URL' }, 400);
+    }
+
+    const returnUrlError = validateReturnUrl(return_url);
+    if (returnUrlError) {
+      return corsResponse({ error: returnUrlError }, 400);
     }
 
     if (typeof amount_cents !== 'number' || !Number.isInteger(amount_cents)) {

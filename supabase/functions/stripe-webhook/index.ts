@@ -1,6 +1,6 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import Stripe from 'npm:stripe@17.7.0';
-import { createClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 
 const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY')!;
 const stripeWebhookSecret = Deno.env.get('STRIPE_WEBHOOK_SECRET')!;
@@ -33,19 +33,37 @@ Deno.serve(async (req) => {
     let event: Stripe.Event;
     try {
       event = await stripe.webhooks.constructEventAsync(body, signature, stripeWebhookSecret);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      console.error(`Webhook signature verification failed: ${message}`);
-      return new Response(`Webhook signature verification failed: ${message}`, { status: 400 });
+    } catch {
+      console.error('webhook signature_verification_failed');
+      return new Response('Webhook signature verification failed', { status: 400 });
     }
 
-    EdgeRuntime.waitUntil(handleEvent(event));
+    const { data: existing } = await supabase
+      .from('stripe_webhook_events')
+      .select('event_id')
+      .eq('event_id', event.id)
+      .maybeSingle();
+
+    if (existing?.event_id) {
+      return Response.json({ received: true, duplicate: true });
+    }
+
+    await handleEvent(event);
+
+    const { error: idempotencyError } = await supabase.from('stripe_webhook_events').insert({
+      event_id: event.id,
+      event_type: event.type,
+    });
+
+    if (idempotencyError && idempotencyError.code !== '23505') {
+      console.error('webhook idempotency_insert_failed', { code: idempotencyError.code });
+      throw new Error('idempotency_insert_failed');
+    }
 
     return Response.json({ received: true });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    console.error('Error processing webhook:', message);
-    return Response.json({ error: message }, { status: 500 });
+    console.error('webhook processing_failed');
+    return Response.json({ error: 'processing_failed' }, { status: 500 });
   }
 });
 
@@ -102,37 +120,54 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const paymentTimestamp = new Date().toISOString();
   const isSubscription = session.mode === 'subscription';
 
-  console.info(`Processing checkout.session.completed for customer ${customerId}`);
+  let shouldActivate = session.payment_status === 'paid';
+  let subscription: Stripe.Subscription | null = null;
 
-  if (memberId) {
-    const { error: memberErr } = await supabase
-      .from('members')
-      .update({
-        payment_status: 'active',
-        status: 'active',
-        stripe_customer_id: customerId,
-        stripe_session_id: session.id,
-        last_payment_date: paymentTimestamp,
-        updated_at: paymentTimestamp,
-      })
-      .eq('id', memberId);
-
-    if (memberErr) {
-      console.error('Failed to activate member:', memberErr);
-    } else {
-      console.info(`Member ${memberId} activated after checkout.`);
+  if (isSubscription) {
+    const subId =
+      typeof session.subscription === 'string' ? session.subscription : session.subscription?.id;
+    if (subId) {
+      subscription = await stripe.subscriptions.retrieve(subId);
+      shouldActivate =
+        shouldActivate ||
+        subscription.status === 'active' ||
+        subscription.status === 'trialing';
     }
   }
 
-  if (userId) {
+  if (memberId) {
+    const sessionLink: Record<string, unknown> = {
+      stripe_customer_id: customerId,
+      stripe_session_id: session.id,
+      updated_at: paymentTimestamp,
+    };
+
+    if (shouldActivate) {
+      sessionLink.payment_status = 'active';
+      sessionLink.status = 'active';
+      sessionLink.last_payment_date = paymentTimestamp;
+    }
+
+    const { error: memberErr } = await supabase.from('members').update(sessionLink).eq('id', memberId);
+
+    if (memberErr) {
+      console.error('checkout.session_completed member_update_failed', {
+        member_id: memberId,
+        code: memberErr.code,
+      });
+      throw new Error('member_update_failed');
+    }
+  }
+
+  if (userId && shouldActivate) {
     await confirmPaidUserEmail(userId);
   }
 
-  if (isSubscription) {
-    await syncCustomerFromStripe(customerId, {
+  if (isSubscription && subscription) {
+    await syncMemberSubscription(customerId, subscription, {
       memberId,
       userId,
-      lastPaymentDate: paymentTimestamp,
+      lastPaymentDate: shouldActivate ? paymentTimestamp : undefined,
     });
   } else if (session.mode === 'payment' && session.payment_status === 'paid') {
     const { error } = await supabase.from('stripe_orders').insert({
@@ -204,13 +239,55 @@ async function handleInvoicePaid(invoice: Stripe.Invoice) {
     : new Date().toISOString();
 
   await syncCustomerFromStripe(customerId, { lastPaymentDate });
+
+  const { data: member } = await supabase
+    .from('members')
+    .select('id, status, payment_status')
+    .eq('stripe_customer_id', customerId)
+    .maybeSingle();
+
+  if (
+    member &&
+    (member.status === 'past_due' ||
+      member.payment_status === 'past_due')
+  ) {
+    const { error } = await supabase
+      .from('members')
+      .update({
+        payment_status: 'active',
+        status: 'active',
+        last_payment_date: lastPaymentDate,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', member.id);
+
+    if (error) {
+      console.error('invoice.paid restore_active_failed', { member_id: member.id, code: error.code });
+      throw new Error('restore_active_failed');
+    }
+  }
 }
 
 async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
   const customerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
   if (!customerId) {
-    console.error('invoice.payment_failed: no customer id');
+    console.error('invoice.payment_failed missing_customer');
     return;
+  }
+
+  const { error } = await supabase
+    .from('members')
+    .update({
+      payment_status: 'past_due',
+      status: 'past_due',
+      subscription_status: 'past_due',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('stripe_customer_id', customerId);
+
+  if (error) {
+    console.error('invoice.payment_failed member_downgrade_failed', { code: error.code });
+    throw new Error('member_downgrade_failed');
   }
 
   await syncCustomerFromStripe(customerId);
@@ -306,6 +383,12 @@ async function syncMemberSubscription(
   if (isActive) {
     updatePayload.payment_status = 'active';
     updatePayload.status = 'active';
+  } else if (subscription.status === 'past_due') {
+    updatePayload.payment_status = 'past_due';
+    updatePayload.status = 'past_due';
+  } else if (['canceled', 'unpaid', 'incomplete_expired'].includes(subscription.status)) {
+    updatePayload.payment_status = 'inactive';
+    updatePayload.status = 'inactive';
   }
 
   if (options.memberId) {
@@ -347,23 +430,13 @@ async function getUserIdForCustomer(customerId: string): Promise<string | null> 
   return data?.user_id ?? null;
 }
 
-async function syncAuthMembershipMetadata(userId: string, subscription: Stripe.Subscription) {
-  const isActive = subscription.status === 'active' || subscription.status === 'trialing';
-  const renewalDate = subscription.current_period_end
-    ? new Date(subscription.current_period_end * 1000).toISOString()
-    : null;
-
+async function syncAuthMembershipMetadata(userId: string, _subscription: Stripe.Subscription) {
   const { error } = await supabase.auth.admin.updateUserById(userId, {
     email_confirm: true,
-    user_metadata: {
-      membership_status: isActive ? 'active' : subscription.status,
-      membership_type: 'individual',
-      renewal_date: renewalDate,
-    },
   });
 
   if (error) {
-    console.error(`Failed to update auth metadata for user ${userId}:`, error);
+    console.error('auth email_confirm_failed', { user_id: userId, code: error.code });
   }
 }
 

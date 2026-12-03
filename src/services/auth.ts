@@ -22,9 +22,6 @@ export interface UpdateProfileInput {
   username?: string;
   phone?: string;
   avatar_url?: string;
-  membership_status?: import('../types').MembershipStatus;
-  membership_type?: import('../types').MembershipType;
-  renewal_date?: string | null;
 }
 
 function mapUser(user: {
@@ -42,8 +39,8 @@ function mapUser(user: {
     email: user.email ?? '',
     phone: (meta.phone as string) ?? null,
     membership_type: (meta.membership_type as Profile['membership_type']) ?? 'individual',
-    membership_status: (meta.membership_status as Profile['membership_status']) ?? 'pending',
-    renewal_date: (meta.renewal_date as string) ?? null,
+    membership_status: 'pending',
+    renewal_date: null,
     discount_code: (meta.discount_code as string) ?? null,
     avatar_url: (meta.avatar_url as string) ?? null,
     role: getUserRole(user.app_metadata) as UserRole,
@@ -59,7 +56,6 @@ export async function signUp(input: SignUpInput): Promise<AuthResult> {
         first_name: input.first_name,
         last_name: input.last_name,
         username: input.username,
-        membership_status: 'pending',
         membership_type: 'individual',
       },
     },

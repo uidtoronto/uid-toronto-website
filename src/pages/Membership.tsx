@@ -136,7 +136,7 @@ export default function Membership() {
       }
 
       const id = regRes.data!.memberId;
-      storePendingRegistrationCheckout(id, plan);
+      storePendingRegistrationCheckout(id, plan, regRes.data!.registrationToken);
       navigate(`/membership/payment?plan=${plan}&member=${id}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Bir hata oluştu. Lütfen tekrar deneyin.', 'error');

@@ -6,6 +6,7 @@ import { useAdminEditorGuard } from '../../hooks/useAdminEditorGuard';
 import UnsavedChangesPrompt from '../../components/admin/UnsavedChangesPrompt';
 import { TextField, SelectField, StatusBadge, PaymentStatusBadge } from '../../components/admin/AdminField';
 import { ImageUpload } from '../../components/admin/ImageUpload';
+import { MemberPhotoDisplay } from '../../components/admin/MemberPhotoDisplay';
 import { getAllMembers, getMemberById, updateMember } from '../../services/members';
 import { verifyMemberPayment } from '../../services/stripe';
 import { fullName } from '../../lib/memberUtils';
@@ -181,7 +182,7 @@ export default function AdminMembers() {
           filtered.map(m => (
             <div key={m.id} className="admin-list-row admin-list-row-member">
               {m.profile_photo_url ? (
-                <img src={m.profile_photo_url} alt={fullName(m.first_name, m.last_name)} style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }} />
+                <MemberPhotoDisplay stored={m.profile_photo_url} alt={fullName(m.first_name, m.last_name)} />
               ) : (
                 <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: 'rgba(62,200,200,0.12)', color: 'var(--uid-teal-dark)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, flexShrink: 0 }}>
                   {m.first_name?.charAt(0) ?? '?'}

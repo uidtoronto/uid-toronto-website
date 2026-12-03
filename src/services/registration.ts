@@ -14,6 +14,7 @@ export interface GuestRegistrationInput {
 
 export interface SavedRegistration {
   memberId: string;
+  registrationToken: string;
 }
 
 /** Save a guest member record (no Supabase Auth user). */
@@ -36,11 +37,17 @@ export async function saveRegistration(
       return { data: null, error: payload?.error ?? 'Üyelik kaydı oluşturulamadı.' };
     }
 
-    if (!payload.memberId) {
+    if (!payload.memberId || !payload.registration_token) {
       return { data: null, error: 'Üyelik kaydı oluşturulamadı.' };
     }
 
-    return { data: { memberId: payload.memberId }, error: null };
+    return {
+      data: {
+        memberId: payload.memberId,
+        registrationToken: payload.registration_token,
+      },
+      error: null,
+    };
   } catch (err) {
     return {
       data: null,
