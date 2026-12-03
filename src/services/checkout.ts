@@ -2,8 +2,7 @@ import { env } from '../lib/env';
 import type { PlanId } from './stripe';
 
 export interface CreateCheckoutSessionParams {
-  productId: string;
-  plan?: PlanId;
+  plan: PlanId;
   mode: 'subscription' | 'payment';
   returnUrl: string;
   memberId?: string;
@@ -22,8 +21,8 @@ export interface CheckoutSessionResult {
 export async function createEmbeddedCheckoutSession(
   params: CreateCheckoutSessionParams,
 ): Promise<{ data?: CheckoutSessionResult; error?: string }> {
-  if (!params.productId?.startsWith('prod_')) {
-    return { error: 'Üyelik fiyatlandırması yapılandırılmamış. Lütfen destek ile iletişime geçin.' };
+  if (params.plan !== 'monthly' && params.plan !== 'annual') {
+    return { error: 'Geçersiz üyelik planı. Lütfen aylık veya yıllık plan seçin.' };
   }
 
   const headers: Record<string, string> = {
@@ -32,7 +31,6 @@ export async function createEmbeddedCheckoutSession(
   };
 
   const body: Record<string, unknown> = {
-    product_id: params.productId,
     plan: params.plan,
     mode: params.mode,
     return_url: params.returnUrl,

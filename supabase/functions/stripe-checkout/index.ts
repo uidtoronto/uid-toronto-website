@@ -3,7 +3,11 @@ import Stripe from 'npm:stripe@17.7.0';
 import { createClient, type User } from 'npm:@supabase/supabase-js@2.57.4';
 import { validateReturnUrl } from '../_shared/returnUrl.ts';
 import { verifyRegistrationToken } from '../_shared/registrationToken.ts';
-import { planFromProductId, productIdAllowed, resolveMembershipProductId } from '../_shared/membershipProducts.ts';
+import {
+  parseMembershipPlan,
+  resolveMembershipPriceId,
+  resolveMembershipProductId,
+} from '../_shared/membershipProducts.ts';
 
 const supabase = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
 const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY')!;
@@ -15,28 +19,6 @@ const stripe = new Stripe(stripeSecret, {
 });
 
 const REGISTRATION_CHECKOUT_WINDOW_MS = 60 * 60 * 1000;
-
-/** Public product/price IDs — override via Supabase secrets when needed. */
-const DEFAULT_PRODUCT_MONTHLY = 'prod_Ut6W4153T8CLbe';
-const DEFAULT_PRODUCT_ANNUAL = 'prod_VSYVesFie8tTBq';
-const DEFAULT_PRICE_MONTHLY = 'price_1URWe6QL2YOOfEUQvWhySnuP';
-const DEFAULT_PRICE_ANNUAL = 'price_1URdOYQL2YOOfEUQjrx5DCRu';
-
-/** Must match VITE_STRIPE_PRODUCT_MONTHLY when set (Supabase secret). */
-const stripeProductMonthly = Deno.env.get('STRIPE_PRODUCT_MONTHLY') ?? DEFAULT_PRODUCT_MONTHLY;
-/** CA$10/mo Price ID — overrides product default_price resolution. */
-const stripeRecurringPriceMonthly =
-  Deno.env.get('STRIPE_RECURRING_PRICE_MONTHLY') ?? DEFAULT_PRICE_MONTHLY;
-/** Pick active monthly price with this unit_amount (cents CAD) if price ID not used. */
-const stripeMonthlyAmountCents = Deno.env.get('STRIPE_MONTHLY_AMOUNT_CENTS') ?? '1000';
-
-/** Must match VITE_STRIPE_PRODUCT_ANNUAL when set (Supabase secret). */
-const stripeProductAnnual = Deno.env.get('STRIPE_PRODUCT_ANNUAL') ?? DEFAULT_PRODUCT_ANNUAL;
-/** CA$120/yr Price ID — overrides product default_price for annual checkout. */
-const stripeRecurringPriceAnnual =
-  Deno.env.get('STRIPE_RECURRING_PRICE_ANNUAL') ?? DEFAULT_PRICE_ANNUAL;
-/** Pick active yearly price with this unit_amount (cents CAD) if price ID not used. */
-const stripeAnnualAmountCents = Deno.env.get('STRIPE_ANNUAL_AMOUNT_CENTS') ?? '12000';
 
 function corsResponse(body: string | object | null, status = 200) {
   const headers = {
@@ -139,92 +121,47 @@ async function resolveRegistrationCheckoutUser(
 
 async function priceBelongsToProduct(priceId: string, productId: string): Promise<boolean> {
   try {
-    const price = await stripe.prices.retrieve(priceId);
-    const product = typeof price.product === 'string' ? price.product : price.product?.id;
-    return product === productId && price.type === 'recurring' && price.active;
+    const price = await stripe.prices.retrieve(priceId, { expand: ['product'] });
+    const productRef = price.product;
+    const productIdOnPrice = typeof productRef === 'string' ? productRef : productRef?.id;
+    const productActive = typeof productRef === 'object' && productRef !== null && 'active' in productRef
+      ? productRef.active === true
+      : (await stripe.products.retrieve(productId)).active;
+
+    return (
+      productIdOnPrice === productId &&
+      productActive &&
+      price.type === 'recurring' &&
+      price.active
+    );
   } catch {
     return false;
   }
 }
 
-async function resolveRecurringPriceFromProduct(productId: string): Promise<string> {
+async function resolveRecurringPriceFromProduct(
+  productId: string,
+  plan: 'monthly' | 'annual',
+): Promise<string> {
   if (!productId.startsWith('prod_')) {
     throw new Error('product_id must be a Stripe Product ID (prod_...)');
   }
 
-  if (stripeRecurringPriceMonthly.startsWith('price_')) {
-    if (await priceBelongsToProduct(stripeRecurringPriceMonthly, productId)) {
-      console.info(`checkout: monthly price ${stripeRecurringPriceMonthly} for ${productId}`);
-      return stripeRecurringPriceMonthly;
-    }
+  const productRecord = await stripe.products.retrieve(productId);
+  if (!productRecord.active) {
+    throw new Error('membership_product_inactive');
   }
 
-  if (stripeRecurringPriceAnnual.startsWith('price_')) {
-    if (await priceBelongsToProduct(stripeRecurringPriceAnnual, productId)) {
-      console.info(`checkout: annual price ${stripeRecurringPriceAnnual} for ${productId}`);
-      return stripeRecurringPriceAnnual;
-    }
+  const priceId = resolveMembershipPriceId(plan);
+  if (!priceId) {
+    throw new Error('membership_price_not_configured');
   }
 
-  const prices = await stripe.prices.list({
-    product: productId,
-    active: true,
-    type: 'recurring',
-    limit: 20,
-  });
-
-  if (prices.data.length === 0) {
-    throw new Error(`No active recurring price found for product ${productId}`);
+  if (!(await priceBelongsToProduct(priceId, productId))) {
+    throw new Error('membership_price_mismatch');
   }
 
-  const monthlyTarget = Number.parseInt(stripeMonthlyAmountCents, 10);
-  const annualTarget = Number.parseInt(stripeAnnualAmountCents, 10);
-
-  const monthlyMatch =
-    Number.isFinite(monthlyTarget) && monthlyTarget > 0
-      ? prices.data.find(
-          (price) =>
-            price.unit_amount === monthlyTarget && price.recurring?.interval === 'month',
-        )
-      : undefined;
-  if (monthlyMatch) {
-    console.info(`checkout: matched monthly ${monthlyTarget} cents → ${monthlyMatch.id}`);
-    return monthlyMatch.id;
-  }
-
-  const annualMatch =
-    Number.isFinite(annualTarget) && annualTarget > 0
-      ? prices.data.find(
-          (price) =>
-            price.unit_amount === annualTarget && price.recurring?.interval === 'year',
-        )
-      : undefined;
-  if (annualMatch) {
-    console.info(`checkout: matched annual ${annualTarget} cents → ${annualMatch.id}`);
-    return annualMatch.id;
-  }
-
-  const product = await stripe.products.retrieve(productId, { expand: ['default_price'] });
-  const defaultPrice = product.default_price;
-
-  if (defaultPrice && typeof defaultPrice === 'object' && defaultPrice.type === 'recurring') {
-    return defaultPrice.id;
-  }
-
-  if (typeof defaultPrice === 'string') {
-    const price = await stripe.prices.retrieve(defaultPrice);
-    if (price.type === 'recurring' && price.active) {
-      return price.id;
-    }
-  }
-
-  const recurringPrice = prices.data[0]?.id;
-  if (!recurringPrice) {
-    throw new Error(`No active recurring price found for product ${productId}`);
-  }
-
-  console.warn(`checkout: fallback to first price ${recurringPrice} for ${productId}`);
-  return recurringPrice;
+  return priceId;
 }
 
 Deno.serve(async (req) => {
@@ -237,8 +174,10 @@ Deno.serve(async (req) => {
       return corsResponse({ error: 'Method not allowed' }, 405);
     }
 
+    const body = await req.json();
     const {
       product_id,
+      price_id,
       plan,
       return_url,
       mode,
@@ -247,7 +186,7 @@ Deno.serve(async (req) => {
       registration_checkout,
       guest_checkout,
       registration_token,
-    } = await req.json();
+    } = body;
 
     const error = validateParameters(
       { return_url, mode },
@@ -266,13 +205,11 @@ Deno.serve(async (req) => {
       return corsResponse({ error: returnUrlError }, 400);
     }
 
-    const resolvedPlan =
-      plan === 'monthly' || plan === 'annual'
-        ? plan
-        : typeof product_id === 'string'
-          ? planFromProductId(product_id)
-          : null;
+    if (product_id != null || price_id != null) {
+      return corsResponse({ error: 'plan must be monthly or annual' }, 400);
+    }
 
+    const resolvedPlan = parseMembershipPlan(plan);
     if (!resolvedPlan) {
       return corsResponse({ error: 'plan must be monthly or annual' }, 400);
     }
@@ -282,18 +219,17 @@ Deno.serve(async (req) => {
       return corsResponse({ error: 'Membership product not configured' }, 500);
     }
 
-    if (typeof product_id === 'string' && product_id !== allowedProductId) {
-      return corsResponse({ error: 'Invalid membership product' }, 400);
-    }
-
-    if (typeof product_id === 'string' && !productIdAllowed(product_id)) {
-      return corsResponse({ error: 'Invalid membership product' }, 400);
-    }
-
     let resolvedPriceId: string;
     try {
-      resolvedPriceId = await resolveRecurringPriceFromProduct(allowedProductId);
-    } catch {
+      resolvedPriceId = await resolveRecurringPriceFromProduct(allowedProductId, resolvedPlan);
+    } catch (resolveError: unknown) {
+      const message = resolveError instanceof Error ? resolveError.message : '';
+      if (message === 'membership_product_inactive') {
+        return corsResponse({ error: 'Membership product is not active in Stripe' }, 400);
+      }
+      if (message === 'membership_price_not_configured' || message === 'membership_price_mismatch') {
+        return corsResponse({ error: 'Membership price is not configured for this plan' }, 400);
+      }
       return corsResponse({ error: 'Invalid membership product' }, 400);
     }
 
