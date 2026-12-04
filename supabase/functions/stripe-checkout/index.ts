@@ -55,6 +55,47 @@ function corsResponse(body: string | object | null, status = 200) {
   });
 }
 
+function base64Url(bytes: ArrayBuffer): string {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** Checks a token made by member-register: "<expiryMs>.<HMAC-SHA256(memberId.expiryMs)>". */
+async function verifyRegistrationToken(memberId: string, token: unknown): Promise<boolean> {
+  const secret = Deno.env.get('REGISTRATION_CHECKOUT_SECRET');
+  if (!secret) {
+    console.error('REGISTRATION_CHECKOUT_SECRET is not set');
+    return false;
+  }
+  if (typeof token !== 'string') return false;
+  const [expiryPart, signature] = token.split('.');
+  const expiresAt = Number(expiryPart);
+  if (!signature || !Number.isFinite(expiresAt) || Date.now() > expiresAt) return false;
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const expected = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(`${memberId}.${expiresAt}`),
+  );
+  return timingSafeEqual(base64Url(expected), signature);
+}
+
 interface GuestCheckoutMember {
   id: string;
   email: string;
@@ -63,6 +104,8 @@ interface GuestCheckoutMember {
   stripe_customer_id: string | null;
 }
 
+/** The signed token carries its own expiry, so the created_at window is not re-checked here
+ *  (a person retrying with the same email reuses an older pending row). */
 async function resolveGuestCheckoutMember(memberId: string): Promise<GuestCheckoutMember | null> {
   const { data: member, error: memberError } = await supabase
     .from('members')
@@ -82,12 +125,6 @@ async function resolveGuestCheckoutMember(memberId: string): Promise<GuestChecko
 
   if (member.payment_status !== 'pending') {
     console.error('Guest checkout: member is not pending payment');
-    return null;
-  }
-
-  const createdAt = new Date(member.created_at).getTime();
-  if (Number.isNaN(createdAt) || Date.now() - createdAt > REGISTRATION_CHECKOUT_WINDOW_MS) {
-    console.error('Guest checkout: window expired');
     return null;
   }
 
@@ -225,14 +262,24 @@ Deno.serve(async (req) => {
     }
 
     const {
-      product_id,
+      product_id: requestedProductId,
+      plan,
       return_url,
       mode,
       member_id,
       user_id,
       registration_checkout,
       guest_checkout,
+      registration_token,
     } = await req.json();
+
+    // The live site sends `plan` ("monthly" | "annual"); older builds sent `product_id`.
+    const product_id =
+      plan === 'monthly'
+        ? stripeProductMonthly
+        : plan === 'annual'
+          ? stripeProductAnnual
+          : requestedProductId;
 
     const error = validateParameters(
       { product_id, return_url, mode },
@@ -261,6 +308,13 @@ Deno.serve(async (req) => {
     if (guest_checkout) {
       if (!member_id) {
         return corsResponse({ error: 'Guest checkout requires member_id' }, 400);
+      }
+
+      if (!(await verifyRegistrationToken(member_id, registration_token))) {
+        return corsResponse(
+          { error: 'Ödeme oturumunun süresi doldu. Lütfen kaydı yeniden başlatın.' },
+          403,
+        );
       }
 
       guestMember = await resolveGuestCheckoutMember(member_id);
